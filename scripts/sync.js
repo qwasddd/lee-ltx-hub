@@ -192,15 +192,15 @@ async function main() {
   // 重建演员/分类统计（按现有结构尽力而为）
   try {
     const actors = new Set();
-    const genres = new Set();
     for (const it of data.items) {
       (it.actors || []).forEach(a => actors.add(typeof a === 'string' ? a : (a.name || '')));
-      (it.genres || []).forEach(g => genres.add(typeof g === 'string' ? g : (g.name || '')));
     }
     actors.delete('');
-    genres.delete('');
     data.actors = Array.from(actors);
-    data.genres = Array.from(genres);
+    // data.genres 是 { 代码: [中文, 英文, 日文] } 字典，绝不能被重建为数组
+    if (!(data.genres && typeof data.genres === 'object' && !Array.isArray(data.genres))) {
+      data.genres = {};
+    }
     if (data.actorTotals && typeof data.actorTotals === 'object') data.actorTotals = {};
     if (data.genreTotals && typeof data.genreTotals === 'object') data.genreTotals = {};
   } catch (e) { log('统计重建跳过：', e.message); }

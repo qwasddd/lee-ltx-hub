@@ -12,6 +12,10 @@
   var state = {
     movies: null,
     movieMap: null,
+    genreMap: null,
+    cachePayload: null,
+    cacheGood: false,
+    loadingGenres: null,
     loadingMovies: null,
     currentCode: null,
     overlay: null,
@@ -63,6 +67,35 @@
     }
     var seen = {};
     return out.map(function (s) { return String(s || '').trim(); }).filter(function (s) { if (!s || seen[s]) return false; seen[s] = true; return true; });
+  }
+  // 这些是 JavDB 的技术性分类码（原站也全部隐藏）
+  var GENRE_EXCLUDED = { 'c7=28': 1, 'c7=348': 1, 'c7=83': 1, 'c7=390': 1 };
+  // 统一解析类型：旧数据是 c5=38 这类代码（查顶层 genres 字典取中文名），新数据直接是中文名
+  function genreList(it) {
+    var raw = toArray(it && it.genres);
+    var out = [], seen = {};
+    raw.forEach(function (g) {
+      var value = '', label = '';
+      if (typeof g === 'string') {
+        if (/^c\d+=/.test(g)) {
+          if (GENRE_EXCLUDED[g]) return;
+          var row = state.genreMap && state.genreMap[g];
+          if (!row) return;
+          label = Array.isArray(row) ? row[0] : (row.zh || row.name || row.title || '');
+          value = g;
+        } else {
+          label = g; value = g;
+        }
+      } else if (g && typeof g === 'object') {
+        label = g.zh || g.name || g.title || g.label || '';
+        value = g.code || label;
+      }
+      label = String(label || '').trim();
+      if (!label || seen[label]) return;
+      seen[label] = 1;
+      out.push({ label: label, value: value || label });
+    });
+    return out;
   }
   function fmtDate(s) {
     if (!s) return '';
@@ -135,8 +168,13 @@
       });
     });
   }
-  function ingestMovies(items) {
+  function ingestMovies(payload) {
+    var items = Array.isArray(payload) ? payload : (payload && (payload.items || payload.movies)) || [];
     if (!Array.isArray(items) || !items.length) return false;
+    if (payload && !Array.isArray(payload)) {
+      if (payload.genres && typeof payload.genres === 'object' && !Array.isArray(payload.genres)) state.genreMap = payload.genres;
+      state.cachePayload = payload;
+    }
     var map = {};
     items.forEach(function (it) { if (it && it.code) map[String(it.code).toUpperCase()] = it; });
     state.movies = items; state.movieMap = map;
@@ -161,7 +199,9 @@
               var req = db.transaction('cache', 'readonly').objectStore('cache').get('live_movies');
               req.onsuccess = function () {
                 var d = req.result;
-                resolve(d && Array.isArray(d.items) && d.items.length ? d.items : null);
+                // 兼容早期只存了 { items } 的缓存；缺 genres 字典时下面会补拉 /data/genres.json
+                if (d && Array.isArray(d.items) && d.items.length && d.genres && typeof d.genres === 'object' && !Array.isArray(d.genres)) state.cacheGood = true;
+                resolve(d && Array.isArray(d.items) && d.items.length ? d : null);
               };
               req.onerror = function () { resolve(null); };
             } catch (e) { resolve(null); }
@@ -170,9 +210,9 @@
       } catch (e) { resolve(null); }
     });
   }
-  function writeCachedMovies(items) {
+  function writeCachedMovies(payload) {
     try {
-      if (!window.indexedDB) return;
+      if (!window.indexedDB || !payload || typeof payload !== 'object') return;
       var q = indexedDB.open('jasna_db', 1);
       q.onupgradeneeded = function () { try { if (!q.result.objectStoreNames.contains('cache')) q.result.createObjectStore('cache'); } catch (e) {} };
       q.onerror = function () {};
@@ -181,11 +221,24 @@
           var db = q.result;
           if (!db.objectStoreNames.contains('cache')) return;
           var tx = db.transaction('cache', 'readwrite');
-          tx.objectStore('cache').put({ items: items, updated_at: Date.now() }, 'live_movies');
+          tx.objectStore('cache').put(payload, 'live_movies'); state.cacheGood = true;
           tx.oncomplete = function () { try { db.close(); } catch (e) {} };
         } catch (e) {}
       };
     } catch (e) {}
+  }
+  function loadGenreMap() {
+    if (state.genreMap) return Promise.resolve(state.genreMap);
+    if (!state.loadingGenres) {
+      state.loadingGenres = fetch('/data/genres.json')
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(function (m) {
+          if (m && typeof m === 'object' && !Array.isArray(m) && Object.keys(m).length) state.genreMap = m;
+          state.loadingGenres = null;
+          return state.genreMap;
+        }, function () { state.loadingGenres = null; return state.genreMap; });
+    }
+    return state.loadingGenres;
   }
   function loadMovies() {
     if (state.movies) return Promise.resolve(state.movies);
@@ -193,11 +246,10 @@
       state.loadingMovies = fetch('/data/movies.json')
         .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
         .then(function (j) {
-          var items = Array.isArray(j) ? j : (j.items || j.movies || []);
           state.loadingMovies = null;
           var had = !!state.movies;
-          if (ingestMovies(items)) {
-            if (!had) writeCachedMovies(items);
+          if (ingestMovies(j)) {
+            if (!state.cacheGood) writeCachedMovies(state.cachePayload || j);
             // 缓存过期且当前正在看一个缓存里没有的番号时，自动刷新详情
             if (had && state.currentCode && state.overlay && !state.overlay.hidden && state.wrap) {
               var isMissing = state.wrap.innerText.indexOf('没有找到这部影片') >= 0;
@@ -209,8 +261,14 @@
         }, function (e) { state.loadingMovies = null; if (state.movies) return state.movies; throw e; });
     }
     return readCachedMovies().then(function (cached) {
-      if (cached && ingestMovies(cached)) return state.movies;
-      return state.loadingMovies;
+      if (cached && ingestMovies(cached)) {
+        if (state.genreMap) return state.movies;
+        return loadGenreMap().then(function () { return state.movies; });
+      }
+      return state.loadingMovies.then(function (items) {
+        if (state.genreMap) return items;
+        return loadGenreMap().then(function () { return items; });
+      });
     });
   }
 
@@ -361,7 +419,7 @@
     links = links.filter(function (x, i, a) { return x && a.indexOf(x) === i; });
     var actors = names(it.actors);
     if (!actors.length) actors = names(it.people);
-    var genres = toArray(it.genres);
+    var genreItems = genreList(it);
     var score = fmtScore(it);
     var votes = it.votes != null ? Number(it.votes) : 0;
     var coverSrc = it.cover || '';
@@ -395,11 +453,9 @@
         return '<a class="ltxd-tag actor" href="/?actor=' + encodeURIComponent(a) + '"><b>演员</b>' + esc(a) + '</a>';
       }).join('');
     }
-    if (genres.length) {
-      tagsHtml += genres.map(function (g) {
-        var label = typeof g === 'string' ? g : (g && (g.name || g.title) || '');
-        if (!label) return '';
-        return '<a class="ltxd-tag" href="/?genre=' + encodeURIComponent(label) + '"><b>类型</b>' + esc(label) + '</a>';
+    if (genreItems.length) {
+      tagsHtml += genreItems.map(function (g) {
+        return '<a class="ltxd-tag" href="/?genre=' + encodeURIComponent(g.value) + '"><b>类型</b>' + esc(g.label) + '</a>';
       }).join('');
     }
     if (tagsHtml) tagsHtml = '<div class="ltxd-tags">' + tagsHtml + '</div>';
@@ -504,7 +560,7 @@
     var actorSet = {};
     actors.forEach(function (a) { actorSet[a] = true; });
     var genreSet = {};
-    toArray(it.genres).forEach(function (g) { genreSet[typeof g === 'string' ? g : (g && (g.name || g.title)) || ''] = true; });
+    genreList(it).forEach(function (g) { genreSet[g.label] = true; });
     var self = String(it.code).toUpperCase();
     var seed = String(it.date || '').slice(0, 4);
     var scored = [];
@@ -519,10 +575,9 @@
       for (var j = 0; j < ma.length; j++) if (actorSet[ma[j]]) s += 6;
       if (it.maker && m.maker && it.maker === m.maker) s += 2;
       if (it.series && m.series && it.series === m.series) s += 4;
-      var mg = toArray(m.genres);
+      var mg = genreList(m);
       for (var k = 0; k < mg.length; k++) {
-        var gl = typeof mg[k] === 'string' ? mg[k] : (mg[k] && (mg[k].name || mg[k].title)) || '';
-        if (gl && genreSet[gl]) s += 0.6;
+        if (genreSet[mg[k].label]) s += 0.6;
       }
       if (seed && String(m.date || '').slice(0, 4) === seed) s += 0.4;
       s += (Number(m.score) || 0) * 0.05;
