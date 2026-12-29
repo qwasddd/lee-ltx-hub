@@ -23,6 +23,9 @@
     lightbox: null,
     pushedByUs: false,
     comments: { token: 0, items: [], loading: false, error: null, key: '', cooldown: 0, listEl: null, countEl: null },
+    lists: { token: 0, items: [], loading: false, error: null, code: '' },
+    modal: null,
+    modalView: null,
     timer: null,
   };
 
@@ -301,6 +304,255 @@
     lb.addEventListener('click', function () { closeLightbox(); });
     document.body.appendChild(lb);
     state.lightbox = lb;
+
+    var md = document.createElement('div');
+    md.id = 'ltxd-modal';
+    md.className = 'ltxd-mask';
+    md.hidden = true;
+    md.innerHTML = '<div class="ltxd-modal" role="dialog" aria-modal="true"></div>';
+    md.addEventListener('click', onModalClick);
+    document.body.appendChild(md);
+    state.modal = md;
+  }
+
+  /* ------------------------------ 片单 ------------------------------ */
+  function clientAuthor(client) {
+    var id = String(client || '');
+    if (!id) return '匿名用户';
+    return '访客 ' + id.slice(-4).toUpperCase();
+  }
+  function listLevel(l) {
+    var n = Number(l && l.count != null ? l.count : (l && l.items ? l.items.length : 0)) || 0;
+    return 'Lv.' + Math.max(2, Math.min(6, 1 + Math.floor(n / 60)));
+  }
+  function listAuthor(l) {
+    return (l && l.author) ? l.author : clientAuthor(l && l.client);
+  }
+  function loadLists(code) {
+    var st = state.lists;
+    var token = ++st.token;
+    st.code = code;
+    st.items = [];
+    st.error = null;
+    st.loading = true;
+    renderLists();
+    api('/api/lists?code=' + encodeURIComponent(code) + '&client=' + encodeURIComponent(getClient()))
+      .then(function (j) {
+        if (token !== st.token) return;
+        st.loading = false;
+        st.items = Array.isArray(j.items) ? j.items : [];
+        renderLists();
+      }, function (e) {
+        if (token !== st.token) return;
+        st.loading = false;
+        st.error = e && e.message ? e.message : '加载失败';
+        renderLists();
+      });
+  }
+  var THUMB_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>';
+  function coverCollage(l) {
+    var covers = [];
+    (Array.isArray(l.items) ? l.items : []).forEach(function (c) {
+      if (covers.length >= 3) return;
+      var m = state.movieMap && state.movieMap[String(c).toUpperCase()];
+      if (m && m.cover) covers.push(m.cover);
+    });
+    if (!covers.length) return '<div class="ph"></div>';
+    return covers.map(function (u) {
+      return '<img loading="lazy" src="' + esc(u) + '" alt="" referrerpolicy="no-referrer">';
+    }).join('');
+  }
+  function renderListCard(l) {
+    var count = Array.isArray(l.items) ? l.items.length : (Number(l.count) || 0);
+    return '<button type="button" class="ltxd-list-card" data-act="open-list" data-id="' + esc(l.id) + '">' +
+      '<span class="ltxd-list-collage">' + coverCollage(l) + '</span>' +
+      '<span class="ltxd-list-info">' +
+        '<span class="ltxd-list-title" style="display:block">' + esc(l.title || '未命名片单') + '</span>' +
+        '<span class="ltxd-list-desc" style="display:block">' + esc(l.desc || '') + '</span>' +
+        '<span class="ltxd-list-foot">' +
+          '<span class="ltxd-list-author">' + esc(listAuthor(l)) + '</span>' +
+          '<span class="ltxd-lv">' + esc(listLevel(l)) + '</span>' +
+          '<span class="num">' + count + ' 部</span>' +
+          '<span class="num">' + THUMB_SVG + (Number(l.likes) || 0) + '</span>' +
+        '</span>' +
+      '</span>' +
+    '</button>';
+  }
+  function renderLists() {
+    if (!state.wrap) return;
+    var box = state.wrap.querySelector('[data-el="lists"]');
+    if (!box) return;
+    var cnt = state.wrap.querySelector('[data-el="lcount"]');
+    var st = state.lists;
+    if (cnt) cnt.textContent = st.loading ? '…' : (st.error ? '加载失败' : (st.items.length + ' 个'));
+    if (st.loading) {
+      box.innerHTML = '<div class="ltxd-lists-empty">正在加载片单…</div>';
+      return;
+    }
+    if (st.error) {
+      box.innerHTML = '<div class="ltxd-lists-empty">片单加载失败：' + esc(st.error) + ' <button type="button" class="ltxd-btn sm" data-act="retry-lists">重试</button></div>';
+      return;
+    }
+    if (!st.items.length) {
+      box.innerHTML = '<div class="ltxd-lists-empty">还没有片单收录这部影片，点右上角「＋ 加入片单」创建第一个</div>';
+      return;
+    }
+    box.innerHTML = st.items.map(renderListCard).join('');
+  }
+  function openModalHTML(html) {
+    ensureShell();
+    var md = state.modal;
+    md.querySelector('.ltxd-modal').innerHTML = html;
+    md.hidden = false;
+    md.querySelector('.ltxd-modal').scrollTop = 0;
+  }
+  function closeModal() {
+    if (!state.modal) return;
+    state.modal.hidden = true;
+    state.modalView = null;
+  }
+  function findList(id) {
+    var arr = state.lists.items || [];
+    for (var i = 0; i < arr.length; i++) if (arr[i].id === id) return arr[i];
+    return null;
+  }
+  function renderListDetail(l) {
+    state.modalView = { type: 'detail', id: l.id };
+    var codes = Array.isArray(l.items) ? l.items : [];
+    var movies = codes.map(function (c) { return state.movieMap && state.movieMap[String(c).toUpperCase()]; }).filter(Boolean);
+    var cards = movies.map(function (m) {
+      return '<button type="button" class="ltxd-list-movie" data-act="modal-goto" data-code="' + esc(m.code) + '">' +
+        '<span class="cv"><img loading="lazy" src="' + esc(m.cover || '') + '" alt="" referrerpolicy="no-referrer"></span>' +
+        '<span class="cd">' + esc(m.code) + '</span>' +
+        '<span class="ti">' + esc(m.title || m.title_zh || '') + '</span>' +
+      '</button>';
+    }).join('');
+    var html =
+      '<div class="ltxd-modal-head">' +
+        '<div style="flex:1;min-width:0"><h3>' + esc(l.title || '未命名片单') + '</h3>' + (l.desc ? '<p>' + esc(l.desc) + '</p>' : '') + '</div>' +
+        '<button type="button" class="ltxd-modal-close" data-act="close-modal" aria-label="关闭">×</button>' +
+      '</div>' +
+      '<div class="ltxd-modal-meta">' +
+        '<span>' + esc(listAuthor(l)) + '</span>' +
+        '<span class="ltxd-lv">' + esc(listLevel(l)) + '</span>' +
+        '<span>' + codes.length + ' 部</span>' +
+        '<button type="button" class="ltxd-btn sm' + (l.liked ? ' primary' : '') + '" data-act="like-list" data-id="' + esc(l.id) + '">' + THUMB_SVG.replace('<svg', '<svg style="width:13px;height:13px;vertical-align:-2px;margin-right:3px"') + '赞 ' + (Number(l.likes) || 0) + '</button>' +
+        (l.mine ? '<span style="color:#4ade80">我创建的</span>' : '') +
+      '</div>' +
+      (cards ? '<div class="ltxd-list-grid">' + cards + '</div>'
+             : '<div class="ltxd-empty-sm">' + (codes.length ? '片单里的影片暂未收录到当前资源库' : '这个片单还是空的') + '</div>');
+    openModalHTML(html);
+  }
+  function openListPicker(code) {
+    state.modalView = { type: 'picker', code: code, lists: [] };
+    openModalHTML(
+      '<div class="ltxd-modal-head">' +
+        '<div style="flex:1;min-width:0"><h3>加入片单</h3><p>把 ' + esc(code) + ' 收藏到你的片单，或新建一个片单</p></div>' +
+        '<button type="button" class="ltxd-modal-close" data-act="close-modal" aria-label="关闭">×</button>' +
+      '</div>' +
+      '<div class="ltxd-pick-form">' +
+        '<input type="text" maxlength="60" placeholder="新建片单标题，例如：我的收藏" data-el="newlist-title">' +
+        '<button type="button" class="ltxd-btn sm primary" data-act="create-list">新建并收录</button>' +
+      '</div>' +
+      '<div class="ltxd-pick-list" data-el="pick-list"><div class="ltxd-empty-sm">正在加载我的片单…</div></div>'
+    );
+    api('/api/lists?mine=1&client=' + encodeURIComponent(getClient())).then(function (j) {
+      if (!state.modalView || state.modalView.type !== 'picker' || state.modalView.code !== code) return;
+      state.modalView.lists = Array.isArray(j.items) ? j.items : [];
+      renderPickerList();
+    }, function (e) {
+      var box = state.modal && state.modal.querySelector('[data-el="pick-list"]');
+      if (box) box.innerHTML = '<div class="ltxd-empty-sm">我的片单加载失败：' + esc(e && e.message || '') + '</div>';
+    });
+  }
+  function renderPickerList() {
+    var view = state.modalView;
+    if (!view || view.type !== 'picker' || !state.modal) return;
+    var box = state.modal.querySelector('[data-el="pick-list"]');
+    if (!box) return;
+    if (!view.lists.length) {
+      box.innerHTML = '<div class="ltxd-empty-sm">还没有你自己的片单，输入标题新建一个吧</div>';
+      return;
+    }
+    box.innerHTML = view.lists.map(function (l) {
+      var has = Array.isArray(l.items) && l.items.indexOf(view.code) !== -1;
+      return '<div class="ltxd-pick-row">' +
+        '<div class="t"><b>' + esc(l.title || '未命名片单') + '</b><span>' + (Array.isArray(l.items) ? l.items.length : 0) + ' 部 · ' + (Number(l.likes) || 0) + ' 赞</span></div>' +
+        '<button type="button" class="ltxd-btn sm' + (has ? '' : ' primary') + '" data-act="add-to-list" data-id="' + esc(l.id) + '"' + (has ? ' disabled' : '') + '>' + (has ? '已收录' : '加入') + '</button>' +
+      '</div>';
+    }).join('');
+  }
+  function updateListLocal(updated) {
+    if (!updated || !updated.id) return;
+    var arr = state.lists.items || [];
+    for (var i = 0; i < arr.length; i++) {
+      if (arr[i].id === updated.id) {
+        var keepMine = arr[i].mine;
+        arr[i] = updated;
+        if (updated.mine == null) arr[i].mine = keepMine;
+      }
+    }
+  }
+  function onModalClick(e) {
+    var md = state.modal;
+    if (!md) return;
+    if (e.target === md) { closeModal(); return; }
+    var actEl = e.target.closest && e.target.closest('[data-act]');
+    if (!actEl || !md.contains(actEl)) return;
+    var act = actEl.getAttribute('data-act');
+    if (act === 'close-modal') { closeModal(); return; }
+    if (act === 'modal-goto') {
+      var code = actEl.getAttribute('data-code');
+      closeModal();
+      if (code) openMovie(code, { push: true });
+      return;
+    }
+    if (act === 'like-list') {
+      var id = actEl.getAttribute('data-id');
+      var cur = findList(id) || (state.modalView && state.modalView.list);
+      if (!cur) return;
+      api('/api/lists/like', { method: 'POST', body: { id: id, client: getClient(), like: !cur.liked } }).then(function (j) {
+        var updated = j.item || Object.assign({}, cur, { likes: j.likes, liked: j.liked });
+        updateListLocal(updated);
+        if (state.modalView && state.modalView.type === 'detail' && state.modalView.id === id) renderListDetail(updated);
+        renderLists();
+      }, function () {});
+      return;
+    }
+    if (act === 'create-list') {
+      var view = state.modalView;
+      if (!view || view.type !== 'picker') return;
+      var inp = md.querySelector('[data-el="newlist-title"]');
+      var title = inp ? inp.value.trim() : '';
+      if (!title) { if (inp) { inp.focus(); inp.placeholder = '请先输入片单标题'; } return; }
+      actEl.disabled = true;
+      api('/api/lists', { method: 'POST', body: { title: title, desc: '', client: getClient(), items: [view.code] } }).then(function () {
+        closeModal();
+        if (state.currentCode) loadLists(state.currentCode);
+      }, function (e) {
+        actEl.disabled = false;
+        var box = md.querySelector('[data-el="pick-list"]');
+        if (box) box.insertAdjacentHTML('afterbegin', '<div class="ltxd-empty-sm" style="color:#f87171">创建失败：' + esc(e && e.message || '') + '</div>');
+      });
+      return;
+    }
+    if (act === 'add-to-list') {
+      var view2 = state.modalView;
+      if (!view2 || view2.type !== 'picker') return;
+      var lid = actEl.getAttribute('data-id');
+      actEl.disabled = true;
+      api('/api/lists/items', { method: 'POST', body: { id: lid, client: getClient(), add: [view2.code] } }).then(function (j) {
+        var updated = j.item;
+        if (updated) updateListLocal(Object.assign({ mine: true }, updated));
+        closeModal();
+        if (state.currentCode) loadLists(state.currentCode);
+      }, function (e) {
+        actEl.disabled = false;
+        var box = md.querySelector('[data-el="pick-list"]');
+        if (box) box.insertAdjacentHTML('afterbegin', '<div class="ltxd-empty-sm" style="color:#f87171">加入失败：' + esc(e && e.message || '') + '</div>');
+      });
+      return;
+    }
   }
   function openLightbox(src) {
     ensureShell();
@@ -348,6 +600,8 @@
     state.overlay.hidden = true;
     state.currentCode = null;
     state.comments.token++;
+    state.lists.token++;
+    closeModal();
     document.documentElement.classList.remove('ltx-detail-open');
     closeLightbox();
   }
@@ -409,6 +663,7 @@
       }, 30);
     }
     loadComments(it.code);
+    loadLists(it.code);
   }
 
   function renderMovieHTML(it) {
@@ -544,6 +799,11 @@
       '<section class="ltxd-section" id="ltxd-comments-section">' +
         '<div class="ltxd-sec-head"><h2>评论</h2><span class="ltxd-sec-count" data-el="ccount">…</span><span class="ltxd-spacer"></span></div>' +
         '<div class="ltxd-comments" data-el="comments"></div>' +
+      '</section>' +
+
+      '<section class="ltxd-section" id="ltxd-lists-section">' +
+        '<div class="ltxd-sec-head"><h2>收录此片的片单</h2><span class="ltxd-sec-count" data-el="lcount">…</span><span class="ltxd-spacer"></span><button type="button" class="ltxd-btn sm" data-act="add-to-list">＋ 加入片单</button></div>' +
+        '<div class="ltxd-lists-row" data-el="lists"></div>' +
       '</section>' +
 
       '<section class="ltxd-section" id="ltxd-similar-section">' +
@@ -818,10 +1078,22 @@
     if (act === 'retry-comments') { if (state.currentCode) loadComments(state.currentCode); return; }
     if (act === 'like') { likeComment(actEl.getAttribute('data-cid'), actEl.getAttribute('data-like') === '1', actEl); return; }
     if (act === 'delete') { deleteComment(actEl.getAttribute('data-cid'), actEl); return; }
+    if (act === 'open-list') {
+      var lid = actEl.getAttribute('data-id');
+      var list = findList(lid);
+      if (list) renderListDetail(list);
+      return;
+    }
+    if (act === 'add-to-list') {
+      if (state.currentCode) openListPicker(state.currentCode);
+      return;
+    }
+    if (act === 'retry-lists') { if (state.currentCode) loadLists(state.currentCode); return; }
   }
 
   function onDocKeydown(e) {
     if (e.key === 'Escape') {
+      if (state.modal && !state.modal.hidden) { closeModal(); return; }
       if (state.lightbox && !state.lightbox.hidden) { closeLightbox(); return; }
       if (state.overlay && !state.overlay.hidden) closeDetail();
     }

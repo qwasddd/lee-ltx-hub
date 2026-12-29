@@ -58,6 +58,34 @@ async function listItems(KV, prefix) {
   return items;
 }
 
+function normCode(v) {
+  const s = str(v, 32).toUpperCase().replace(/\s+/g, '');
+  return /^[A-Z0-9]{2,12}-[A-Z0-9]{1,8}$/.test(s) ? s : '';
+}
+function normCodes(arr, max) {
+  const out = [];
+  const seen = new Set();
+  if (!Array.isArray(arr)) return out;
+  for (const raw of arr) {
+    const c = normCode(raw);
+    if (!c || seen.has(c)) continue;
+    seen.add(c); out.push(c);
+    if (out.length >= (max || 1000)) break;
+  }
+  return out;
+}
+function listSummary(v, client) {
+  const liked = Array.isArray(v.liked) ? v.liked : [];
+  const items = Array.isArray(v.items) ? v.items : [];
+  return Object.assign({}, v, {
+    items,
+    count: items.length,
+    likes: (Number(v.baseLikes) || 0) + liked.length,
+    liked: client ? liked.indexOf(client) !== -1 : false,
+    mine: client ? v.client === client : false,
+  });
+}
+
 export async function onRequest(context) {
   const { request, env } = context;
   const url = new URL(request.url);
@@ -171,6 +199,122 @@ export async function onRequest(context) {
       await KV.delete(fullKey);
       await KV.delete(idxKey);
       return json({ ok: true, deleted: true, id: item.id, data: { deleted: true, id: item.id } });
+    }
+
+    // ===== 片单 lists =====
+    if (path === '/api/lists' && method === 'GET') {
+      const client = str(url.searchParams.get('client'), 128);
+      const code = normCode(url.searchParams.get('code'));
+      const mineOnly = url.searchParams.get('mine') === '1';
+      const all = await listItems(KV, 'list:');
+      let out = all.filter((v) => v && (v.visibility !== 'private' || (client && v.client === client)));
+      if (mineOnly) out = out.filter((v) => client && v.client === client);
+      if (code) out = out.filter((v) => Array.isArray(v.items) && v.items.indexOf(code) !== -1);
+      out = out.map((v) => listSummary(v, client));
+      out.sort((a, b) => (b.likes - a.likes) || (Number(b.updated_at || 0) - Number(a.updated_at || 0)));
+      return json({ ok: true, items: out, data: { items: out } });
+    }
+
+    if (path === '/api/lists' && method === 'POST') {
+      const b = await readJSON(request);
+      const title = str(b.title, 60);
+      const desc = str(b.desc || b.description, 200);
+      const client = str(b.client, 128) || 'anon';
+      if (!title) return err('missing title');
+      const id = 'l' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      const now = Date.now();
+      const item = {
+        id,
+        title,
+        desc,
+        client,
+        author: str(b.author, 40) || '',
+        visibility: str(b.visibility, 20) === 'unlisted' ? 'unlisted' : 'public',
+        items: normCodes(b.items || b.codes || [], 1000),
+        liked: [],
+        baseLikes: Math.max(0, Math.floor(Number(b.baseLikes) || 0)),
+        created_at: now,
+        updated_at: now,
+      };
+      await KV.put('list:' + id, JSON.stringify(item));
+      const out = listSummary(item, client);
+      return json({ ok: true, id, item: out, data: { item: out } });
+    }
+
+    if (path === '/api/lists/items' && method === 'POST') {
+      const b = await readJSON(request);
+      const id = str(b.id, 40);
+      const client = str(b.client, 128);
+      if (!id || !client) return err('missing id or client', 400);
+      const key = 'list:' + id;
+      const item = await KV.get(key, 'json');
+      if (!item) return err('gone', 404);
+      if (item.client !== client) return err('forbidden', 401);
+      let list = Array.isArray(item.items) ? item.items.slice() : [];
+      const add = normCodes(b.add || (b.code ? [b.code] : []) || [], 1000);
+      const remove = normCodes(b.remove || [], 1000);
+      if (add.length) {
+        for (const c of add) if (list.indexOf(c) === -1) list.push(c);
+        if (list.length > 1000) list = list.slice(0, 1000);
+      }
+      if (remove.length) list = list.filter((c) => remove.indexOf(c) === -1);
+      item.items = list;
+      if (b.title !== undefined) item.title = str(b.title, 60) || item.title;
+      if (b.desc !== undefined) item.desc = str(b.desc, 200);
+      item.updated_at = Date.now();
+      await KV.put(key, JSON.stringify(item));
+      const out = listSummary(item, client);
+      return json({ ok: true, item: out, data: { item: out } });
+    }
+
+    if (path === '/api/lists/like' && method === 'POST') {
+      const b = await readJSON(request);
+      const id = str(b.id, 40);
+      const client = str(b.client, 128) || 'anon';
+      if (!id) return err('missing id');
+      const key = 'list:' + id;
+      const item = await KV.get(key, 'json');
+      if (!item) return err('gone', 404);
+      const liked = Array.isArray(item.liked) ? item.liked.slice() : [];
+      const i = liked.indexOf(client);
+      if (!!b.like && i === -1) liked.push(client);
+      if (!b.like && i !== -1) liked.splice(i, 1);
+      item.liked = liked;
+      item.updated_at = Date.now();
+      await KV.put(key, JSON.stringify(item));
+      const out = listSummary(item, client);
+      return json({ ok: true, id, likes: out.likes, liked: out.liked, item: out, data: { item: out } });
+    }
+
+    if (path === '/api/lists/update' && method === 'POST') {
+      const b = await readJSON(request);
+      const id = str(b.id, 40);
+      const client = str(b.client, 128);
+      if (!id || !client) return err('missing id or client', 400);
+      const key = 'list:' + id;
+      const item = await KV.get(key, 'json');
+      if (!item) return err('gone', 404);
+      if (item.client !== client) return err('forbidden', 401);
+      if (b.title !== undefined) item.title = str(b.title, 60) || item.title;
+      if (b.desc !== undefined) item.desc = str(b.desc, 200);
+      if (b.visibility !== undefined) item.visibility = str(b.visibility, 20) === 'unlisted' ? 'unlisted' : 'public';
+      item.updated_at = Date.now();
+      await KV.put(key, JSON.stringify(item));
+      const out = listSummary(item, client);
+      return json({ ok: true, item: out, data: { item: out } });
+    }
+
+    if (path === '/api/lists/delete' && method === 'POST') {
+      const b = await readJSON(request);
+      const id = str(b.id, 40);
+      const client = str(b.client, 128);
+      if (!id || !client) return err('missing id or client', 400);
+      const key = 'list:' + id;
+      const item = await KV.get(key, 'json');
+      if (!item) return err('gone', 404);
+      if (item.client !== client) return err('forbidden', 401);
+      await KV.delete(key);
+      return json({ ok: true, deleted: true, id, data: { deleted: true, id } });
     }
 
     if (path === '/api/submissions' && method === 'GET') {
