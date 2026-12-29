@@ -322,8 +322,7 @@
     return '访客 ' + id.slice(-4).toUpperCase();
   }
   function listLevel(l) {
-    var n = Number(l && l.count != null ? l.count : (l && l.items ? l.items.length : 0)) || 0;
-    return 'Lv.' + Math.max(2, Math.min(6, 1 + Math.floor(n / 60)));
+    return 'Lv.' + Math.max(1, Math.min(9, Number(l && l.level) || 2));
   }
   function listAuthor(l) {
     return (l && l.author) ? l.author : clientAuthor(l && l.client);

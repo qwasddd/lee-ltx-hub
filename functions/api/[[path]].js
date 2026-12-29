@@ -229,6 +229,7 @@ export async function onRequest(context) {
         desc,
         client,
         author: str(b.author, 40) || '',
+        level: Math.max(1, Math.min(9, Math.floor(Number(b.level) || 2))),
         visibility: str(b.visibility, 20) === 'unlisted' ? 'unlisted' : 'public',
         items: normCodes(b.items || b.codes || [], 1000),
         liked: [],
