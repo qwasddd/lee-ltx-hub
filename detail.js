@@ -135,19 +135,83 @@
       });
     });
   }
+  function ingestMovies(items) {
+    if (!Array.isArray(items) || !items.length) return false;
+    var map = {};
+    items.forEach(function (it) { if (it && it.code) map[String(it.code).toUpperCase()] = it; });
+    state.movies = items; state.movieMap = map;
+    return true;
+  }
+  // 复用主应用缓存（IndexedDB: jasna_db / cache / live_movies），点击详情页可秒开
+  function readCachedMovies() {
+    return new Promise(function (resolve) {
+      try {
+        if (!window.indexedDB || typeof indexedDB.databases !== 'function') return resolve(null);
+        // 先确认库已存在，避免抢先创建同名库导致主应用建表冲突
+        indexedDB.databases().then(function (list) {
+          if (!list || !list.some(function (d) { return d && d.name === 'jasna_db'; })) return resolve(null);
+          var q;
+          try { q = indexedDB.open('jasna_db'); } catch (e) { return resolve(null); }
+          q.onupgradeneeded = function () { try { q.transaction.abort(); } catch (e) {} resolve(null); };
+          q.onerror = function () { resolve(null); };
+          q.onsuccess = function () {
+            try {
+              var db = q.result;
+              if (!db.objectStoreNames.contains('cache')) return resolve(null);
+              var req = db.transaction('cache', 'readonly').objectStore('cache').get('live_movies');
+              req.onsuccess = function () {
+                var d = req.result;
+                resolve(d && Array.isArray(d.items) && d.items.length ? d.items : null);
+              };
+              req.onerror = function () { resolve(null); };
+            } catch (e) { resolve(null); }
+          };
+        }, function () { resolve(null); });
+      } catch (e) { resolve(null); }
+    });
+  }
+  function writeCachedMovies(items) {
+    try {
+      if (!window.indexedDB) return;
+      var q = indexedDB.open('jasna_db', 1);
+      q.onupgradeneeded = function () { try { if (!q.result.objectStoreNames.contains('cache')) q.result.createObjectStore('cache'); } catch (e) {} };
+      q.onerror = function () {};
+      q.onsuccess = function () {
+        try {
+          var db = q.result;
+          if (!db.objectStoreNames.contains('cache')) return;
+          var tx = db.transaction('cache', 'readwrite');
+          tx.objectStore('cache').put({ items: items, updated_at: Date.now() }, 'live_movies');
+          tx.oncomplete = function () { try { db.close(); } catch (e) {} };
+        } catch (e) {}
+      };
+    } catch (e) {}
+  }
   function loadMovies() {
     if (state.movies) return Promise.resolve(state.movies);
-    if (state.loadingMovies) return state.loadingMovies;
-    state.loadingMovies = fetch('/data/movies.json')
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(function (j) {
-        var items = Array.isArray(j) ? j : (j.items || j.movies || []);
-        var map = {};
-        items.forEach(function (it) { if (it && it.code) map[String(it.code).toUpperCase()] = it; });
-        state.movies = items; state.movieMap = map; state.loadingMovies = null;
-        return items;
-      }, function (e) { state.loadingMovies = null; throw e; });
-    return state.loadingMovies;
+    if (!state.loadingMovies) {
+      state.loadingMovies = fetch('/data/movies.json')
+        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+        .then(function (j) {
+          var items = Array.isArray(j) ? j : (j.items || j.movies || []);
+          state.loadingMovies = null;
+          var had = !!state.movies;
+          if (ingestMovies(items)) {
+            if (!had) writeCachedMovies(items);
+            // 缓存过期且当前正在看一个缓存里没有的番号时，自动刷新详情
+            if (had && state.currentCode && state.overlay && !state.overlay.hidden && state.wrap) {
+              var isMissing = state.wrap.innerText.indexOf('没有找到这部影片') >= 0;
+              if (isMissing) renderByCode(state.currentCode, '');
+            }
+            return state.movies;
+          }
+          return state.movies || [];
+        }, function (e) { state.loadingMovies = null; if (state.movies) return state.movies; throw e; });
+    }
+    return readCachedMovies().then(function (cached) {
+      if (cached && ingestMovies(cached)) return state.movies;
+      return state.loadingMovies;
+    });
   }
 
   /* ------------------------------ DOM shell ------------------------------ */
@@ -740,8 +804,13 @@
     window.addEventListener('popstate', syncFromLocation);
     // 首屏直接打开 /movie/CODE
     syncFromLocation();
-    // 让相似推荐在首屏渲染后异步计算，避免阻塞
-    var _orig = renderByCode;
+    // 首页闲置时预取影片数据并写入缓存，用户点开详情页时秒开
+    var onMoviePath = /\/movie\//i.test(location.pathname);
+    if (!onMoviePath) {
+      setTimeout(function () {
+        if (!state.movies) loadMovies().catch(function () {});
+      }, 1200);
+    }
   }
 
   // 在 renderByCode 之后计算相似推荐：用 MutationObserver 简化，等 comments 加载后计算
