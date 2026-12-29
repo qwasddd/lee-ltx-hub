@@ -103,7 +103,7 @@ export async function onRequest(context) {
           mine: client ? v.client === client : false,
         });
       });
-      return json({ ok: true, data: { items: out } });
+      return json({ ok: true, items: out, data: { items: out } });
     }
 
     if (path === '/api/comments' && method === 'POST') {
@@ -133,7 +133,8 @@ export async function onRequest(context) {
       await KV.put('comment:' + code + ':' + id, JSON.stringify(item));
       await KV.put('idx:comment:' + id, 'comment:' + code + ':' + id);
       await KV.put(cdKey, String(Date.now()), { expirationTtl: 120 });
-      return json({ ok: true, data: { item: Object.assign({}, item, { liked: false, mine: true }) } });
+      const created = { id, code, body, client, likes: 0, liked: false, mine: true, created_at: item.created_at, hp: item.hp };
+      return json(Object.assign({ ok: true }, created, { data: { item: created } }));
     }
 
     if (path === '/api/comments/like' && method === 'POST') {
@@ -152,7 +153,7 @@ export async function onRequest(context) {
       item.liked = liked;
       item.likes = liked.length;
       await KV.put(fullKey, JSON.stringify(item));
-      return json({ ok: true, data: { id: item.id, likes: item.likes, liked: liked.indexOf(client) !== -1 } });
+      return json({ ok: true, id: item.id, likes: item.likes, liked: liked.indexOf(client) !== -1, data: { id: item.id, likes: item.likes, liked: liked.indexOf(client) !== -1 } });
     }
 
     if (path === '/api/comments/delete' && method === 'POST') {
@@ -169,42 +170,62 @@ export async function onRequest(context) {
       if (item.client !== client) return err('forbidden', 401);
       await KV.delete(fullKey);
       await KV.delete(idxKey);
-      return json({ ok: true, data: { deleted: true, id: item.id } });
+      return json({ ok: true, deleted: true, id: item.id, data: { deleted: true, id: item.id } });
     }
 
     if (path === '/api/submissions' && method === 'GET') {
       const items = await listItems(KV, 'submission:');
       items.sort((a, b) => Number(a.id) - Number(b.id));
-      return json({ ok: true, data: { items } });
+      const out = items.map((v) => Object.assign({}, v, { key: String(v.id) }));
+      return json({ ok: true, items: out, blocked: [], data: { items: out } });
     }
 
     if (path === '/api/submissions' && method === 'POST') {
       const b = await readJSON(request);
-      let list = [];
-      if (Array.isArray(b)) list = b;
-      else if (Array.isArray(b.items)) list = b.items;
-      else if (Array.isArray(b.list)) list = b.list;
-      else list = [b];
       const client = str(b.client, 128) || 'anon';
+      // 前端提交 { links: ["...", ...] }，每行是一条 ed2k / 磁力链接；也兼容旧的 items 数组
+      let lines = [];
+      if (Array.isArray(b.links)) lines = b.links;
+      else if (Array.isArray(b.items)) lines = b.items;
+      else if (Array.isArray(b.list)) lines = b.list;
+      else if (typeof b.links === 'string' || typeof b.link === 'string') lines = String(b.links || b.link).split(/\r?\n/);
+      else lines = [b];
+      const recognized = [];
+      const unrecognized = [];
+      let known = 0;
+      for (const raw of lines.slice(0, 200)) {
+        let line = typeof raw === 'string' ? raw.trim() : str(raw && (raw.link || raw.value), 1000);
+        if (!line) continue;
+        const isLink = /^(ed2k:\/\/\||magnet:\?)/i.test(line);
+        let code = '';
+        let title = '';
+        if (isLink) {
+          if (/^ed2k:/i.test(line)) {
+            const parts = line.split('|');
+            title = str(parts[2], 300);
+            const m = title.match(/([A-Za-z]{2,8}-\d{2,6})/);
+            if (m) code = m[1].toUpperCase();
+          } else {
+            try {
+              const u = new URL(line);
+              title = str(u.searchParams.get('dn'), 300);
+              const m = title.match(/([A-Za-z]{2,8}-\d{2,6})/);
+              if (m) code = m[1].toUpperCase();
+            } catch (e) {}
+          }
+        }
+        if (!code) { unrecognized.push(typeof raw === 'string' ? raw : line); continue; }
+        if (recognized.some((x) => x.code === code && x.link === line)) { known++; continue; }
+        recognized.push({ code, link: line, title });
+      }
       const ids = [];
-      for (const raw of list.slice(0, 20)) {
-        const code = str(raw && (raw.code || raw.value), 64).toUpperCase();
-        if (!code) continue;
+      for (const r of recognized.slice(0, 20)) {
         const id = Date.now() + ids.length;
-        const item = {
-          id, code,
-          title: str(raw && raw.title, 300),
-          link: str(raw && raw.link, 1000),
-          note: str(raw && raw.note, 500),
-          client,
-          status: 'pending',
-          created_at: new Date().toISOString(),
-        };
+        const item = { id, code: r.code, title: r.title, link: r.link, client, status: 'pending', created_at: new Date().toISOString() };
         await KV.put('submission:' + id, JSON.stringify(item));
         ids.push(id);
       }
-      if (!ids.length) return err('missing code');
-      return json({ ok: true, data: { ids } });
+      return json({ ok: true, queued: ids.length, approved: 0, known, unrecognized, ids, data: { ids, queued: ids.length, approved: 0, known, unrecognized } });
     }
 
     if (path === '/api/submissions/block' && method === 'POST') {
@@ -220,7 +241,8 @@ export async function onRequest(context) {
     if (path === '/api/feedback' && method === 'GET') {
       const items = await listItems(KV, 'feedback:');
       items.sort((a, b) => Number(a.id) - Number(b.id));
-      return json({ ok: true, data: { items } });
+      const out = items.map((v) => Object.assign({}, v, { key: String(v.id) }));
+      return json({ ok: true, items: out, data: { items: out } });
     }
 
     if (path === '/api/feedback' && method === 'POST') {
