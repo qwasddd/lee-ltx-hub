@@ -554,7 +554,11 @@
     var box = state.wrap.querySelector('[data-el="comments"]');
     st.listEl = box;
     st.countEl = state.wrap.querySelector('[data-el="ccount"]');
-    if (box) box.innerHTML = commentShellHTML() + '<div class="ltxd-comments-msg"><div class="ltxd-spinner" style="width:18px;height:18px;border-width:2px"></div>正在加载评论…</div>';
+    if (box) {
+      box.innerHTML = commentShellHTML();
+      var loadingList = box.querySelector('[data-el="clist"]');
+      if (loadingList) loadingList.innerHTML = '<div class="ltxd-comments-msg"><div class="ltxd-spinner" style="width:18px;height:18px;border-width:2px"></div>正在加载评论…</div>';
+    }
     api('/api/comments?code=' + encodeURIComponent(code) + '&client=' + encodeURIComponent(getClient()))
       .then(function (j) {
         if (token !== st.token) return;
@@ -586,12 +590,12 @@
     var box = st.listEl || state.wrap.querySelector('[data-el="comments"]');
     if (!box) return;
     if (st.countEl) st.countEl.textContent = st.loading ? '…' : (st.items.length + ' 条');
-    if (st.loading && !box.querySelector('[data-el="clist"]')) {
-      box.innerHTML = commentShellHTML() + '<div class="ltxd-comments-msg"><div class="ltxd-spinner" style="width:18px;height:18px;border-width:2px"></div>正在加载评论…</div>';
-      return;
-    }
     if (!box.querySelector('[data-el="clist"]')) box.innerHTML = commentShellHTML();
     var list = box.querySelector('[data-el="clist"]');
+    if (st.loading) {
+      list.innerHTML = '<div class="ltxd-comments-msg"><div class="ltxd-spinner" style="width:18px;height:18px;border-width:2px"></div>正在加载评论…</div>';
+      return;
+    }
     if (st.error) {
       list.innerHTML = '<div class="ltxd-comments-msg"><span style="color:#f87171">评论读取失败：' + esc(st.error) + '</span><button type="button" class="ltxd-btn sm" data-act="retry-comments">重试</button></div>';
       return;
