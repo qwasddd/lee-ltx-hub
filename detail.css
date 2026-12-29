@@ -23,6 +23,7 @@ html.ltx-detail-open body { overflow: hidden !important; }
   transition: opacity 0.18s ease;
 }
 #ltx-detail.ltx-in { opacity: 1; }
+#ltx-detail[hidden], #ltxd-lightbox[hidden] { display: none !important; }
 #ltx-detail [hidden] { display: none !important; }
 
 .ltxd-topbar {

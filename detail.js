@@ -138,7 +138,7 @@
   function loadMovies() {
     if (state.movies) return Promise.resolve(state.movies);
     if (state.loadingMovies) return state.loadingMovies;
-    state.loadingMovies = fetch('/data/movies.json', { cache: 'no-store' })
+    state.loadingMovies = fetch('/data/movies.json')
       .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
       .then(function (j) {
         var items = Array.isArray(j) ? j : (j.items || j.movies || []);
@@ -388,8 +388,8 @@
       (it.url ? '<a class="ltxd-btn" href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer">JavDB 页面 ↗</a>' : '') +
       '</div>';
 
-    var titleZh = it.title_zh && it.title_zh !== it.title ? '<p class="ltxd-title-zh">' + esc(it.title_zh) + '</p>' : '';
-    var titleMain = it.title || titleZh && '' || it.title_zh || code;
+    var titleZh = it.title_zh && it.title && it.title_zh !== it.title ? '<p class="ltxd-title-zh">' + esc(it.title_zh) + '</p>' : '';
+    var titleMain = it.title || it.title_zh || code;
 
     return '' +
       '<div class="ltxd-hero">' +
